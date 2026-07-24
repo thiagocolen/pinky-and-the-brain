@@ -1,6 +1,6 @@
 {
   "name": "pinky-and-the-brain",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Serverless ACP service on AWS: a guided teaching and article-writing agent built with Deep Agents on LangGraph.js",
   "type": "module",
   "main": "dist/index.js",
