@@ -59,6 +59,13 @@ const ConfigSchema = z.object({
   // ceiling further means streaming the run, not raising this number.
   anthropicMaxTokens: z.coerce.number().int().positive().default(16000),
   awsRegion: z.string().default("sa-east-1"),
+  // The S3 state-store bucket lives in a different region from `awsRegion`.
+  // `awsRegion` is the SSM region (sa-east-1) that the deploy and patb-cli read
+  // secrets from; the terraform state is region-split and the bucket is created
+  // alongside the main resources in us-east-1. Addressing the bucket with the
+  // SSM region earns a PermanentRedirect, so S3 gets its own region here.
+  // `followRegionRedirects` on the client is the safety net if the bucket moves.
+  s3Region: z.string().default("us-east-1"),
   patbaApiKey: z.string().default(""),
   langchainTracingV2: z.boolean().default(false),
   langchainApiKey: z.string().default(""),
@@ -112,6 +119,7 @@ const rawConfig = {
   // rather than coercing to 0 and failing validation at startup.
   anthropicMaxTokens: process.env.ANTHROPIC_MAX_TOKENS || undefined,
   awsRegion: process.env.AWS_REGION,
+  s3Region: process.env.S3_REGION || process.env.AWS_S3_REGION,
   patbaApiKey: process.env.PATBA_API_KEY || process.env.API_KEY || process.env.AWS_APP_API_KEY,
   langchainTracingV2: process.env.LANGCHAIN_TRACING_V2 === "true" || process.env.LANGSMITH_TRACING === "true",
   langchainApiKey: process.env.LANGCHAIN_API_KEY || process.env.LANGSMITH_API_KEY,
