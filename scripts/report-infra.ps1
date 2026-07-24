@@ -251,6 +251,7 @@ $allEnis = @()
 $allInstances = @()
 $allEcrRepos = @()
 $allEcsClusters = @()
+$allLightsailServices = @()
 $allRdsDbs = @()
 $allSecrets = @()
 $allSsmParams = @()
@@ -616,6 +617,21 @@ foreach ($r in $regionsToCheck) {
                     $allEcsClusters += $c
                 }
             }
+        }
+    }
+
+    # Lightsail container services are where the agent actually runs, and they are
+    # invisible to every other enumeration here: they own no EC2 instance, no ENI
+    # and no load balancer the ELB API will admit to. A service is also billed
+    # whether it is enabled or disabled - only deleting it stops the charge - so
+    # "what is running" and "what is costing money" are not the same question, and
+    # the state column below is the one that answers the first. Regions where
+    # Lightsail is unavailable simply return nothing.
+    $lsServices = Get-AwsResource "aws lightsail get-container-services --region $r --output json" "Lightsail Container Services in $r"
+    if ($lsServices -and $lsServices.containerServices) {
+        foreach ($svc in $lsServices.containerServices) {
+            $svc | Add-Member -MemberType NoteProperty -Name "Region" -Value $r -Force
+            $allLightsailServices += $svc
         }
     }
 
@@ -986,6 +1002,20 @@ if ($allEcrRepos.Count -gt 0) {
     $report += "`n"
 } else {
     $report += "### Amazon ECR Repositories`n*No ECR Repositories found.*`n`n"
+}
+
+# Lightsail Container Services
+if ($allLightsailServices.Count -gt 0) {
+    $report += "### Lightsail Container Services`n"
+    $report += "*Billed whether enabled or disabled - only deletion stops the charge.*`n`n"
+    $report += "| Region | Name | Power | Scale | State | URL |`n"
+    $report += "| --- | --- | --- | --- | --- | --- |`n"
+    foreach ($svc in $allLightsailServices) {
+        $report += "| $($svc.Region) | $($svc.containerServiceName) | $($svc.power) | $($svc.scale) | $($svc.state) | $($svc.url) |`n"
+    }
+    $report += "`n"
+} else {
+    $report += "### Lightsail Container Services`n*No Lightsail Container Services found.*`n`n"
 }
 
 # ECS Clusters

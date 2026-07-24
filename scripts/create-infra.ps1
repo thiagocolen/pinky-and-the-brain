@@ -12,12 +12,12 @@
          so terraform fails outright if they do not exist yet. Missing ones are seeded
          from .env, or prompted for. Existing ones are never overwritten.
       3. terraform init.
-      4. Targeted apply of the ECR repository alone. The ECS service cannot start
-         without an image, and the image cannot be pushed without a repository, so the
-         repository has to exist before the build.
+      4. Targeted apply of the ECR repository alone. The container deployment cannot
+         start without an image, and the image cannot be pushed without a repository,
+         so the repository has to exist before the build.
       5. npm run build, docker build, ECR login, push.
-      6. Full terraform apply - IAM roles, ECS cluster, Express Gateway service,
-         CloudFront distribution.
+      6. Full terraform apply - Lightsail container service, the ECR repository policy
+         that lets it pull, the deployment, and the CloudFront distribution.
       7. Prints the outputs and writes infra-reports/<timestamp>-create-report.md.
 
     Steps 3-6 mirror what scripts/deploy.js already does; the difference is that this
@@ -375,7 +375,7 @@ $steps += [PSCustomObject]@{ Name = "Preflight"; Result = "ok"; Seconds = 0; Det
 if (-not $PlanOnly -and -not $Force) {
     Write-Host ""
     Write-Host "About to provision the $projectPrefix stack into account $accountId ($Region)." -ForegroundColor Yellow
-    Write-Host "This creates billable resources: an ECS Express Gateway service, an ALB and a CloudFront distribution." -ForegroundColor Yellow
+    Write-Host "This creates billable resources: a Lightsail container service (flat `$7/month, billed until deleted - disabling it does not stop the charge) and a CloudFront distribution." -ForegroundColor Yellow
     $answer = Read-Host "Type CREATE (in capitals) to proceed, anything else to abort"
     if ($answer -cne "CREATE") {
         Stop-WithReport "Aborted at the confirmation prompt - nothing was created." 0
@@ -626,7 +626,7 @@ if (-not (Invoke-Step "terraform apply (full stack)" {
 
 $outputs = @{}
 Push-Location $terraformDir
-foreach ($name in @("apprunner_service_url", "ecr_repository_url", "cloudfront_service_url")) {
+foreach ($name in @("lightsail_service_url", "ecr_repository_url", "cloudfront_service_url")) {
     $raw = terraform output -raw $name 2>&1
     if ($LASTEXITCODE -eq 0) {
         $outputs[$name] = (($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "").Trim()
@@ -640,7 +640,7 @@ Write-Host ""
 Write-Host "====================================================" -ForegroundColor Cyan
 Write-Host "Stack provisioned" -ForegroundColor Green
 Write-Host "====================================================" -ForegroundColor Cyan
-Write-Host "  Service URL    : $($outputs['apprunner_service_url'])" -ForegroundColor Green
+Write-Host "  Service URL    : $($outputs['lightsail_service_url'])" -ForegroundColor Green
 Write-Host "  CloudFront URL : $($outputs['cloudfront_service_url'])" -ForegroundColor Green
 Write-Host "  ECR repository : $($outputs['ecr_repository_url'])" -ForegroundColor DarkGray
 Write-Host ""

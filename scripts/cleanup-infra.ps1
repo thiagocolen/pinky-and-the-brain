@@ -22,8 +22,7 @@
     keep rule, so a resource type the script cannot enumerate is never assumed to be
     junk. The keep rules are:
 
-      1. Its name, ID or ARN matches one of $keepNamePatterns (the project prefix, plus
-         the generated names ECS Express Gateway creates on the project's behalf).
+      1. Its name, ID or ARN matches one of $keepNamePatterns (the project prefix).
          SUSPENDED under -IncludeProject - that is what makes the teardown a teardown.
       2. It is a default VPC, or belongs to one (subnet, route table, IGW, default SG).
          Default VPCs are free and deleting them is not reversible through the console.
@@ -128,19 +127,18 @@ if ($IncludeProject) {
 # Keep rules
 # ---------------------------------------------------------------------------
 
-# A resource is kept when its name/ID/ARN contains any of these. The entries after the
-# project prefix are infrastructure the ECS Express Gateway service creates on the
-# project's behalf under generated names that do not carry the prefix - the ALB that
-# fronts the service and its target groups. Deleting those breaks the running service.
+# A resource is kept when its name/ID/ARN contains any of these. The prefix is enough
+# on its own now: the Lightsail container service carries it, and Lightsail creates no
+# side resources under generated names. This list used to also carry the ALB and target
+# group names that ECS Express Gateway invented on the project's behalf - that stack is
+# gone, and with it the reason those entries existed.
 #
 # Under -IncludeProject this list is emptied, which is the single switch that turns the
 # cleanup into a teardown: with nothing to match, every project resource falls through
 # to the same DELETE branch that non-project resources already take, and so inherits
 # the deletion commands and dependency ordering that were written for them.
 $keepNamePatterns = @(
-    $projectPrefix,
-    "ecs-express-gateway-alb",
-    "ecs-gateway-tg"
+    $projectPrefix
 )
 
 # CloudFront distribution from terraform/terraform.tfstate. Listed explicitly because

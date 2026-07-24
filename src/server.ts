@@ -117,6 +117,17 @@ app.get("/threads/:thread_id/runs/:run_id/stream", (req, res) => {
   // Send initial message
   res.write(`data: ${JSON.stringify({ event: "connected", run_id })}\n\n`);
 
+  // A run goes silent for as long as a single model turn takes, and nothing is
+  // emitted in between — `runGraphWorkflow` reports once at the start and once
+  // at the end. CloudFront caps its origin read timeout at 60 s and closes the
+  // connection when nothing arrives before then, which reaches the client as a
+  // stream that simply stopped: indistinguishable from a finished run that
+  // never sent its `complete` event. A comment frame is ignored by every
+  // conforming SSE client and costs two bytes, and it resets that timer.
+  const keepalive = setInterval(() => {
+    res.write(": ping\n\n");
+  }, 15000);
+
   const onProgress = (progress: any) => {
     res.write(`data: ${JSON.stringify({ event: "progress", progress })}\n\n`);
   };
@@ -128,6 +139,7 @@ app.get("/threads/:thread_id/runs/:run_id/stream", (req, res) => {
   };
 
   const cleanup = () => {
+    clearInterval(keepalive);
     runEvents.off(`progress:${run_id}`, onProgress);
     runEvents.off(`complete:${run_id}`, onComplete);
     logger.info(`[REST] SSE Client disconnected/completed for run: ${run_id}`);
