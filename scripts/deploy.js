@@ -53,11 +53,35 @@ try {
   console.log("\n4. Compiling TS files...");
   execSync("npm run build", { cwd: projectRoot, stdio: "inherit" });
 
-  console.log("\n5. Building Docker Image...");
+  // The knowledge store is data, not code: `npm run build` is plain `tsc` and
+  // does not produce it, and this script has never run `ingest`. Checked here
+  // rather than only in the Dockerfile so the failure arrives before the image
+  // build, and reports *what* is about to ship rather than merely that a file
+  // exists — a store that silently lost an area is as broken as a missing one.
+  console.log("\n5. Verifying knowledge store...");
+  const storePath = path.join(projectRoot, "src", "storage", "knowledge-store.json");
+  if (!fs.existsSync(storePath)) {
+    throw new Error(
+      `Knowledge store not found at ${storePath}.\n` +
+        `The agent would deploy with no content. Run 'npm run build && npm run ingest' first.`
+    );
+  }
+  const chunks = JSON.parse(fs.readFileSync(storePath, "utf-8"));
+  if (!Array.isArray(chunks) || chunks.length === 0) {
+    throw new Error(`Knowledge store at ${storePath} is empty. Re-run 'npm run ingest'.`);
+  }
+  const byArea = {};
+  for (const chunk of chunks) byArea[chunk.area] = (byArea[chunk.area] || 0) + 1;
+  console.log(`   ${chunks.length} chunks, ingested ${fs.statSync(storePath).mtime.toISOString()}`);
+  for (const [area, count] of Object.entries(byArea).sort()) {
+    console.log(`   - ${area}: ${count}`);
+  }
+
+  console.log("\n6. Building Docker Image...");
   execSync("docker build -t pinky-and-the-brain-agents-server .", { cwd: projectRoot, stdio: "inherit" });
 
   // 5. Authenticate with ECR and push image
-  console.log("\n6. Logging in to AWS ECR...");
+  console.log("\n7. Logging in to AWS ECR...");
   
   // Extract region and registry domain dynamically from ECR URL
   // ecrUrl format: <account-id>.dkr.ecr.<region>.amazonaws.com/<repository-name>
@@ -72,13 +96,45 @@ try {
     stdio: "inherit"
   });
 
-  console.log("\n7. Pushing image to ECR...");
+  console.log("\n8. Pushing image to ECR...");
   execSync(`docker tag pinky-and-the-brain-agents-server:latest ${ecrUrl}:latest`, { stdio: "inherit" });
   execSync(`docker push ${ecrUrl}:latest`, { stdio: "inherit" });
 
   // 6. Complete Terraform Apply (Provision App Runner Service)
-  console.log("\n8. Provisioning App Runner Service...");
+  console.log("\n9. Provisioning App Runner Service...");
   execSync(`terraform apply -auto-approve${baseVars}`, { cwd: terraformDir, stdio: "inherit" });
+
+  // The task definition pins the image as `:latest` (terraform/main.tf), which is a
+  // constant string. Pushing new content to that tag changes nothing Terraform can
+  // see, so the apply above is a no-op for the service and ECS goes on running the
+  // image it pulled during its last roll — the new image just sits in ECR, unused.
+  // Deploys only appeared to work before because unrelated edits (a changed secret)
+  // happened to bump the task revision. Forcing a deployment is what actually makes
+  // the service pull what we just pushed.
+  //
+  // The region is parsed from the cluster ARN rather than reusing `region` above:
+  // that one belongs to ECR, and the ECS resources live in a different region.
+  console.log("\n10. Forcing ECS to pull the new image...");
+  const clusterArn = execSync("terraform output -raw ecs_cluster_arn", { cwd: terraformDir })
+    .toString()
+    .trim();
+  const serviceName = execSync("terraform output -raw ecs_service_name", { cwd: terraformDir })
+    .toString()
+    .trim();
+  const ecsRegion = clusterArn.split(":")[3];
+  if (!ecsRegion) {
+    throw new Error(`Could not parse a region from the ECS cluster ARN: ${clusterArn}`);
+  }
+  execSync(
+    `aws ecs update-service --region ${ecsRegion} --cluster ${clusterArn} ` +
+      `--service ${serviceName} --force-new-deployment ` +
+      `--query "service.deployments[0].{status:status,rollout:rolloutState}" --output json`,
+    { stdio: "inherit" }
+  );
+  console.log(
+    `\n   ECS is rolling onto the new image. It takes a minute or two; watch it with:\n` +
+      `   aws ecs describe-services --region ${ecsRegion} --cluster ${clusterArn} --services ${serviceName} --query "services[0].deployments"`
+  );
 
   console.log("\n✔ App Runner Deployment completed successfully!");
 } catch (error) {

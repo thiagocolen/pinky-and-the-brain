@@ -112,6 +112,16 @@
       "Resource": "arn:aws:ssm:*:*:parameter/pinky-and-the-brain-agents/*"
     },
     {
+      "Sid": "ManageStateStore",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::pinky-and-the-brain-agents-state-store-*/*"
+    },
+    {
       "Sid": "DeleteInfrastructure",
       "Effect": "Allow",
       "Action": [

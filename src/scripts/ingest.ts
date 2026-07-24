@@ -247,9 +247,16 @@ async function main() {
   try {
     logger.info("Uploading knowledge store to S3...");
     await s3.uploadState(STORE_FILENAME, chunks);
-    logger.info("Successfully uploaded database to S3!");
+    if (s3.usingMock) {
+      logger.warn(
+        "Skipped S3 upload — no AWS credentials resolved. The store was saved locally " +
+          "and baked into dist/; that is all the running service needs."
+      );
+    } else {
+      logger.info("Successfully uploaded knowledge store to S3.");
+    }
   } catch (error: any) {
-    logger.warn(`Failed to upload to S3 (maybe offline/no credentials): ${error.message}`);
+    logger.warn(`Failed to upload to S3: ${error.message}`);
   }
 }
 
