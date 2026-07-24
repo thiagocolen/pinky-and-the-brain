@@ -15,7 +15,35 @@ if (fs.existsSync(envPath)) {
   dotenv.config({ path: envPath });
 }
 
-console.log("🚀 Starting App Runner Deployment Process...");
+console.log("🚀 Starting Deployment Process...");
+
+// The tag the deployment will run. It has to change whenever the image changes:
+// Terraform decides whether to roll the service by comparing the `image` string,
+// and `:latest` is a constant — pushing new content to it produces no diff, so the
+// apply no-ops and the service goes on serving what it last pulled while the new
+// image sits unused in ECR. That is the trap PR #48 hit on ECS, where the fix was
+// to force a new deployment after the fact; making the tag itself immutable fixes
+// it at the source and works the same way for anything that reads the tag.
+//
+// A dirty tree gets a timestamp appended rather than being rejected — deploying
+// uncommitted work is normal while iterating. The suffix is not cosmetic: without
+// it, every dirty deploy would carry the same commit tag, the `image` string would
+// stop changing, and the no-op this whole scheme exists to prevent would be back.
+// The tag also stops claiming to be a commit that does not contain what shipped.
+const timestamp = () => new Date().toISOString().replace(/[:.]/g, "-");
+
+let imageTag;
+try {
+  const head = execSync("git rev-parse --short HEAD", { cwd: projectRoot }).toString().trim();
+  const dirty = execSync("git status --porcelain", { cwd: projectRoot }).toString().trim() !== "";
+  imageTag = head && dirty ? `${head}-dirty-${timestamp()}` : head;
+} catch {
+  imageTag = "";
+}
+if (!imageTag) {
+  imageTag = timestamp();
+  console.log(`   No git commit available; falling back to a timestamp tag.`);
+}
 
 try {
   // 1. Initialize Terraform
@@ -24,7 +52,7 @@ try {
 
   // 2. Provision ECR Repository first (Targeted Apply for Bootstrapping)
   console.log("\n2. Provisioning ECR Repository...");
-  let baseVars = "";
+  let baseVars = ` -var="image_tag=${imageTag}"`;
   if (process.env.LANGCHAIN_TRACING_V2) {
     baseVars += ` -var="langchain_tracing_v2=${process.env.LANGCHAIN_TRACING_V2}"`;
   }
@@ -96,47 +124,33 @@ try {
     stdio: "inherit"
   });
 
-  console.log("\n8. Pushing image to ECR...");
+  // Both tags are pushed: `:<commit>` is what Terraform pins the deployment to, and
+  // `:latest` is kept as a convenience for pulling the current build by hand.
+  // Nothing in the infrastructure references `:latest` any more.
+  console.log(`\n8. Pushing image to ECR (tags: latest, ${imageTag})...`);
   execSync(`docker tag pinky-and-the-brain-agents-server:latest ${ecrUrl}:latest`, { stdio: "inherit" });
+  execSync(`docker tag pinky-and-the-brain-agents-server:latest ${ecrUrl}:${imageTag}`, { stdio: "inherit" });
   execSync(`docker push ${ecrUrl}:latest`, { stdio: "inherit" });
+  execSync(`docker push ${ecrUrl}:${imageTag}`, { stdio: "inherit" });
 
-  // 6. Complete Terraform Apply (Provision App Runner Service)
-  console.log("\n9. Provisioning App Runner Service...");
+  // 6. Complete Terraform Apply (Lightsail container service and CloudFront)
+  //
+  // No forced roll is needed after this. The deployment pins `:${imageTag}`, which
+  // changes every build, so Terraform sees a real diff in the container image and
+  // creates a new deployment version as part of the apply. That is the whole point
+  // of the immutable tag: the predecessor pinned `:latest`, a constant string, so
+  // the apply was a no-op for the service and it went on running the image it had
+  // already pulled while the new one sat unused in ECR — which had to be papered
+  // over with an explicit `update-service --force-new-deployment` call here.
+  console.log("\n9. Applying the rest of the stack...");
   execSync(`terraform apply -auto-approve${baseVars}`, { cwd: terraformDir, stdio: "inherit" });
 
-  // The task definition pins the image as `:latest` (terraform/main.tf), which is a
-  // constant string. Pushing new content to that tag changes nothing Terraform can
-  // see, so the apply above is a no-op for the service and ECS goes on running the
-  // image it pulled during its last roll — the new image just sits in ECR, unused.
-  // Deploys only appeared to work before because unrelated edits (a changed secret)
-  // happened to bump the task revision. Forcing a deployment is what actually makes
-  // the service pull what we just pushed.
-  //
-  // The region is parsed from the cluster ARN rather than reusing `region` above:
-  // that one belongs to ECR, and the ECS resources live in a different region.
-  console.log("\n10. Forcing ECS to pull the new image...");
-  const clusterArn = execSync("terraform output -raw ecs_cluster_arn", { cwd: terraformDir })
+  const lightsailUrl = execSync("terraform output -raw lightsail_service_url", { cwd: terraformDir })
     .toString()
     .trim();
-  const serviceName = execSync("terraform output -raw ecs_service_name", { cwd: terraformDir })
-    .toString()
-    .trim();
-  const ecsRegion = clusterArn.split(":")[3];
-  if (!ecsRegion) {
-    throw new Error(`Could not parse a region from the ECS cluster ARN: ${clusterArn}`);
-  }
-  execSync(
-    `aws ecs update-service --region ${ecsRegion} --cluster ${clusterArn} ` +
-      `--service ${serviceName} --force-new-deployment ` +
-      `--query "service.deployments[0].{status:status,rollout:rolloutState}" --output json`,
-    { stdio: "inherit" }
-  );
-  console.log(
-    `\n   ECS is rolling onto the new image. It takes a minute or two; watch it with:\n` +
-      `   aws ecs describe-services --region ${ecsRegion} --cluster ${clusterArn} --services ${serviceName} --query "services[0].deployments"`
-  );
-
-  console.log("\n✔ App Runner Deployment completed successfully!");
+  console.log(`\n✔ Deployment completed successfully! (image tag: ${imageTag})`);
+  console.log(`   Lightsail endpoint: ${lightsailUrl}`);
+  console.log(`   Verify it directly before trusting the CloudFront path: curl ${lightsailUrl}health`);
 } catch (error) {
   console.error("\n❌ Deployment failed:", error.message);
   process.exit(1);
