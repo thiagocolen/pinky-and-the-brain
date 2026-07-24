@@ -64,9 +64,29 @@ curl http://localhost:8080/health
 | `GET` | `/` , `/health` | Unauthenticated health checks. |
 | `POST` | `/threads` | Create a new thread ID. |
 | `POST` | `/threads/:thread_id/runs` | Start a workflow run (`agentName`, `prompt`, optional `wait`). |
-| `GET` | `/threads/:thread_id/runs/:run_id/stream` | SSE stream of progress/completion events for a run. |
+| `GET` | `/threads/:thread_id/runs/:run_id/stream` | SSE stream of progress/completion events for a run. Also emits `artifact` events as tools write files (see below). |
+| `GET` | `/threads/:thread_id/artifacts` | Lists artifacts (name, size, sha256, destination hint) produced by the thread so far. |
+| `GET` | `/threads/:thread_id/artifacts/:name` | Downloads one artifact's bytes. Behind the same `X-API-Key` middleware as everything else. |
 | `POST` | `/webhooks/slack` | Slack Events API receiver (handles `url_verification` and message events, replies via `chat.postMessage` if `SLACK_BOT_TOKEN` is set). |
 | `POST` | `/webhooks/teams` | Microsoft Teams webhook receiver (acknowledges and processes asynchronously). |
+
+## Artifact delivery
+
+Tools like `save_article` and `export_article` write files, but the graph runs inside
+this server's process — not on the machine that made the request. Every such write is
+recorded as an artifact and announced on the run's SSE stream:
+
+```json
+{"event": "artifact", "artifact": {"name": "cellular-automata.md", "size": 4213, "sha256": "…", "destination": null}}
+```
+
+The completion frame also lists every artifact the thread has produced, so a client
+that attached to the stream late still learns what there is to fetch. Download the
+bytes from `GET /threads/:thread_id/artifacts/:name`; the response carries
+`X-Artifact-Sha256` and, when the tool call named one, `X-Artifact-Destination`.
+`patb-cli` does this automatically — it downloads each artifact, writes it to real
+local disk, and prints the path. See [Agent Flow](/docs/developer/agent-flow#delivering-files-through-the-rest-server)
+for why this exists.
 
 ## Slack integration
 

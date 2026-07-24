@@ -40,11 +40,14 @@ is configured.
 
 ### Local runs silently use an in-memory (non-persistent) S3 store
 
-If `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (or
-`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` inside ECS) are missing, `src/storage/s3.ts`
-logs a warning and falls back to an in-memory mock store that does not persist across
-process restarts. This is expected for local development; local SQLite checkpoints are
-unaffected.
+If `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` and every other source in the AWS SDK's
+default credential chain (shared config, SSO/`AWS_PROFILE`, container/instance roles)
+resolve to nothing, `src/storage/s3.ts` logs a warning and falls back to an in-memory
+mock store that does not persist across process restarts. This is expected for local
+development; local SQLite checkpoints are unaffected. It is also currently true of the
+**deployed** service: the Lightsail container service is not given any IAM role for
+runtime AWS access (see [Infrastructure](/docs/developer/infrastructure)), so production
+runs on the mock store too until that is wired up.
 
 ### The agent keeps steering me back to its topic menu
 

@@ -42,10 +42,13 @@ talks to Claude or reports an error.
 
 ### Do I need AWS credentials to run the service locally?
 
-No. `src/storage/s3.ts` automatically falls back to an in-memory mock store when AWS
-credentials (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` or the ECS-injected
-`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`) are not present. Local conversation state is
-always persisted via the SQLite checkpointer regardless of AWS configuration.
+No. `src/storage/s3.ts` automatically falls back to an in-memory mock store when the AWS
+SDK's default credential chain (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, shared
+config, SSO/`AWS_PROFILE`, container/instance roles) resolves nothing. Local
+conversation state is always persisted via the SQLite checkpointer regardless of AWS
+configuration. Note that the deployed Lightsail service currently has no runtime AWS
+credentials either (see [Infrastructure](/docs/developer/infrastructure)), so it falls
+back to the same mock in production.
 
 ### Which entrypoint should I use?
 

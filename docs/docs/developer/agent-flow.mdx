@@ -82,11 +82,28 @@ The loop never dead-ends: both branches return to *"what next?"*, which returns 
 | `list_topics` | The topics of expertise, filtered to those actually present in the store. |
 | `list_subtopics` | Subtopics for a topic, derived from the stored material. |
 | `retrieve_content` | Source passages for a subtopic — grounds every explanation and article. |
-| `save_article` | Writes markdown to `./articles/` and returns the absolute path. |
+| `save_article` | Writes markdown to `./articles/`. Locally, returns the absolute path; through the REST server, the write is server-side only and the path is never quoted — the file is instead delivered to the caller as an artifact (see below). |
 | `update_article` | Overwrites an existing article, after Pinky confirms. |
 | `read_article` | Reads a saved article back before revising it. |
 | `publish_article` | Renders the article's layout, generates its images, and drafts it on the blog through that site's own `articles` MCP server. |
-| `export_article` | Copies a finished article into a folder Pinky names. |
+| `export_article` | Copies a finished article into a folder Pinky names, locally. Through the REST server, the folder is carried to the client as a destination hint instead — it names a location on *Pinky's* machine, not the container's. |
+
+### Delivering files through the REST server
+
+A file a tool writes only exists on whatever filesystem the graph is executing on. Run
+locally (CLI, MCP, ACP) that is the caller's own machine and the write is the delivery.
+Run through `server.ts`, the graph executes inside the container, so a quoted path there
+names a filesystem Pinky cannot reach — and the container's disk does not survive the
+next deploy anyway.
+
+`server.ts` calls `setDeliveryMode("remote")`, which changes what `save_article` and
+`export_article` do without changing their signature. Every write is recorded as an
+**artifact** (`src/agents/artifacts.ts`) — name, size, sha256, and an optional
+destination hint — announced on the run's SSE stream as `{"event": "artifact", ...}`
+and downloadable from `GET /threads/:thread_id/artifacts/:name`. See
+[REST/SSE Server Usage](/docs/end-user/server-usage) for the endpoints, and
+`patb-cli`, which downloads each artifact to real local disk and prints the path
+itself.
 
 ## How an article gets written
 

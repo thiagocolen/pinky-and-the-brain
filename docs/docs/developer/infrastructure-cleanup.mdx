@@ -57,15 +57,23 @@ A resource survives if any of these hold:
 | # | Rule | Why |
 | --- | --- | --- |
 | 1 | Name, ID or ARN contains `pinky-and-the-brain-agents`, `ecs-express-gateway-alb` or `ecs-gateway-tg` | The project prefix covers everything Terraform names. The other two are infrastructure the ECS Express Gateway service creates on the project's behalf under generated names that carry no prefix - the ALB fronting the service and its target groups. Deleting those breaks the running service. |
-| 2 | It is a default VPC, or a subnet / route table / IGW / default security group inside one | Default VPCs are free, and the us-east-1 default VPC (`vpc-c8de99b2`) is where the ECS service actually runs. |
+| 2 | It is a default VPC, or a subnet / route table / IGW / default security group inside one | Default VPCs are free regardless of use. The us-east-1 default VPC (`vpc-c8de99b2`) is where the project's pre-Lightsail ECS service used to run; Lightsail itself is a managed service and does not run inside a customer VPC. |
 | 3 | It is an AWS service-linked role (path under `/aws-service-role/`) | Owned by AWS, free, recreated on demand, and several cannot be deleted while their service is in use. |
 | 4 | It is attached to something already kept | Chiefly the six Elastic IPs bound to the project ALB's network interfaces. Releasing those would strip the public addresses off a live service - and because they carry no project tag, name matching alone would have deleted them. |
 | 5 | It is the caller's own IAM role, or a policy attached to the caller | Deleting those revokes the credentials mid-run and strands the account. The script resolves the caller's identity, groups and attached policies before the IAM sweep and excludes them. |
 | 6 | It is the CloudFront distribution in `terraform/terraform.tfstate` (`EURDC8IXBZDD5`) | CloudFront IDs carry no name, so the project's CDN is pinned explicitly. |
 
 The keep list is derived from `terraform/terraform.tfstate`, which is the authoritative
-record of what the project owns: one ECR repository, three IAM roles, one IAM policy,
-one ECS cluster, one ECS Express Gateway service and one CloudFront distribution.
+record of what the project owns. Since the service moved from ECS to a Lightsail
+container service (see [Infrastructure](./infrastructure.mdx)), that is: one ECR
+repository (plus its lifecycle and repository-pull policies), one Lightsail container
+service and its deployment version, and one CloudFront distribution. Lightsail mints
+its own ECR-pull role internally rather than through a Terraform-managed IAM role, so
+the project no longer owns any `aws_iam_role` resources directly.
+
+The ALB/target-group name patterns and Elastic-IP exception in rules 1 and 4 above are
+holdovers from the ECS Express Gateway deployment this replaced; they only still matter
+if that older infrastructure has not yet been fully torn down in the live account.
 
 ### What `-IncludeProject` changes
 
