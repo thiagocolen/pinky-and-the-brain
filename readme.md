@@ -9,7 +9,7 @@ A production-ready, cloud-native agent service deployed on AWS, built with [Deep
 The service is a single agent — **The Brain** — that guides you (as Pinky) through a topic and then either teaches it or writes an article about it.
 
 ### Key Characteristics:
-- **Cloud Architecture**: Deployed on AWS ECS / App Runner via Terraform, packaged inside Docker containers.
+- **Cloud Architecture**: Deployed on an AWS Lightsail container service via Terraform, packaged inside Docker containers and fronted by a CloudFront CDN.
 - **Deep Agent**: One `createDeepAgent` agent with a persona, custom tools, and a guided conversation flow.
 - **Anthropic Claude**: The only supported LLM provider (`ANTHROPIC_API_KEY`, default `claude-sonnet-5`, `ANTHROPIC_MAX_TOKENS` output tokens per reply, default 16000).
 - **Local SQLite Checkpointing**: Thread states and checkpoints are saved locally via a custom SQLite checkpointer optimized for performance (using WAL mode).
@@ -29,6 +29,7 @@ One Deep Agent, assembled in `agent.ts` from a model, tools, and a system prompt
 *   **Writing standard (`prompts.ts`)**: `ARTICLE_CRAFT_PROMPT` — the rules every article is written to, distilled from five sources on article craft, plus the layout marks that give a post its shape and the signature that closes it. See the [Article Writing Guide](https://thiagocolen.github.io/pinky-and-the-brain/docs/developer/article-writing-guide).
 *   **Layout (`layout.ts`)**: turns an article's own marks — an `###` deck, `:::note|tip|warn` callouts, `![alt](image: prompt)` figures — into the blog's MDX. Pure transforms, no I/O.
 *   **Tools (`tools.ts`)**: `list_topics`, `list_subtopics`, `retrieve_content`, `save_article`, `update_article`, `read_article`, `publish_article`, `export_article`.
+*   **Delivery (`artifacts.ts`)**: through the REST server, files a tool writes exist only inside the container, so every write is also recorded as a downloadable artifact, announced on the run's SSE stream and served via `GET /threads/:id/artifacts/:name`. `patb-cli` downloads these to real local disk. See [Agent Flow](https://thiagocolen.github.io/pinky-and-the-brain/docs/developer/agent-flow#delivering-files-through-the-rest-server).
 *   **Compatibility (`graph.ts`)**: `runGraphWorkflow()` — the single function every entrypoint calls.
 
 Topics of expertise, read from the knowledge store:
@@ -54,9 +55,9 @@ Articles are written to `./articles/` as markdown — carrying their own layout 
 pinky-and-the-brain/
 ├── docs/                               # Architecture and Specifications records
 ├── terraform/                          # AWS Cloud IaC Configurations
-│   ├── main.tf                         # ECR, ECS Cluster, ECS Express Gateway Service, DynamoDB, S3, IAM
+│   ├── main.tf                         # ECR, Lightsail container service + deployment, CloudFront
 │   ├── variables.tf                    # Deployment settings & regional variables
-│   ├── outputs.tf                      # AWS CloudRunner service endpoints
+│   ├── outputs.tf                      # AWS service endpoints (Lightsail/CloudFront/ECR)
 │   └── aws-permissions.json            # Single IAM policy covering the create, report and cleanup/teardown scripts
 ├── src/
 │   ├── index.ts                        # Main readline CLI (ACP Stdin/Stdout Entrypoint)
@@ -72,7 +73,8 @@ pinky-and-the-brain/
 │   │   ├── persona.ts                  # The Brain's voice & catchphrases
 │   │   ├── prompts.ts                  # Journey state machine & teaching loop
 │   │   ├── layout.ts                   # Article layout → the blog's MDX
-│   │   └── tools.ts                    # Topics, subtopics, retrieval, article files
+│   │   ├── tools.ts                    # Topics, subtopics, retrieval, article files
+│   │   └── artifacts.ts                # Tool-written files recorded for remote delivery (REST server)
 │   ├── protocol/                       # ACP JSON-RPC standard parsing
 │   │   ├── acp-server.ts               # ACP Protocol handler
 │   │   └── messages.ts                 # Validation schemas (Zod)

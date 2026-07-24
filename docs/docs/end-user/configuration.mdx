@@ -82,10 +82,13 @@ place a non-Anthropic model is used; all text generation remains Anthropic-only.
 
 ## AWS credentials and the S3 fallback
 
-`src/storage/s3.ts` checks for `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or
-`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (the latter is set automatically inside ECS).
-If neither is present, the service transparently falls back to an **in-memory mock
-store**, so local development works without any AWS credentials configured.
+`src/storage/s3.ts` lets the AWS SDK's default credential provider chain resolve
+credentials — environment variables, shared config, SSO/`AWS_PROFILE`, or a
+container/instance role. If nothing resolves, the service transparently falls back to
+an **in-memory mock store**, so local development works without any AWS credentials
+configured. The deployed Lightsail container service is not currently given a runtime
+IAM role (see [Infrastructure](/docs/developer/infrastructure)), so this fallback is
+also what runs in production today.
 
 ## API key masking
 

@@ -8,9 +8,9 @@ sidebar_position: 1
 pinky-and-the-brain/
   docs/                               # Docusaurus documentation website (this site)
   terraform/                          # AWS Cloud IaC configuration
-    main.tf                           # ECR, ECS cluster, ECS Express Gateway service, CloudFront, IAM
+    main.tf                           # ECR, Lightsail container service + deployment, CloudFront
     variables.tf                      # Deployment settings & regional variables
-    outputs.tf                        # AWS service endpoints (App Runner/CloudFront/ECR)
+    outputs.tf                        # AWS service endpoints (Lightsail/CloudFront/ECR)
     aws-permissions.json              # Single IAM policy covering the create, report and cleanup/teardown scripts
   src/
     index.ts                          # Raw ACP stdin/stdout entrypoint
@@ -27,6 +27,7 @@ pinky-and-the-brain/
       prompts.ts                      # Writing standard, journey state machine & teaching loop
       layout.ts                       # Article layout marks → the blog's MDX (pure transforms)
       tools.ts                        # Topics, subtopics, retrieval, article files
+      artifacts.ts                    # Records tool-written files as downloadable artifacts (remote delivery mode)
     protocol/                         # ACP JSON-RPC standard parsing
       acp-server.ts                   # ACP protocol handler
       messages.ts                     # Validation schemas (Zod)

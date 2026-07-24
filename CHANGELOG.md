@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-07-24
+
 ### Changed
 - **Retrieval is a real RAG pipeline.** `retrieve_content` scored a chunk by counting how many whitespace-split query terms appeared inside it as substrings, and every part of that sentence was a defect. Punctuation was never stripped, so `work?` could never match `work`. The two-character cutoff discarded `S3` and `AI` while keeping `the`, `how` and `does` — for *"How does the Game of Life work?"* only two of six terms carried signal, and eleven of the 68 cellular-automata chunks contained all three stopwords regardless of subject. `String.includes` scored `cell` inside `excellent`. Nothing stemmed, so `automaton` missed `automata` — the plural naming an entire topic area. Every match counted once, so a passage *about* a subject tied with one mentioning it in passing, and a long chunk beat a short one by offering more surface to hit. Ties broke on position in the file: that query produced 6 chunks tied at one score and 9 at the next against a limit of 10, so five of nine equally-ranked chunks were dropped by the order they were written to disk.
 
