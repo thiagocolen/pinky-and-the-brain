@@ -4,7 +4,16 @@ import { validateConfig, config, validateApiKey } from "./config.js";
 import { isAIMessage, getMessageContent } from "./utils/messages.js";
 import { logger } from "./utils/logger.js";
 import { EventEmitter } from "events";
+import path from "path";
+import { fileURLToPath } from "url";
 import axios from "axios";
+import {
+  artifactEvents,
+  getArtifact,
+  listArtifacts,
+  runContext,
+  setDeliveryMode,
+} from "./agents/artifacts.js";
 
 try {
   validateConfig();
@@ -13,7 +22,19 @@ try {
   process.exit(1);
 }
 
-const app = express();
+// The tools write with `fs`, and here that filesystem is the container's — a
+// disk no caller can reach and that the next deploy replaces. Declaring the
+// mode (rather than sniffing for a container) makes the write tools deliver
+// their output to the client instead of naming a local path that is a dead end.
+setDeliveryMode("remote");
+
+/**
+ * Exported so the API contract can be exercised in-process by the tests —
+ * routes, auth and the SSE frames — without binding the service's real port or
+ * standing up a container. `listen` is deliberately not part of that: see the
+ * foot of this file.
+ */
+export const app = express();
 app.use(express.json());
 
 // Health check endpoints (bypassing security middleware)
@@ -72,7 +93,10 @@ app.post("/threads/:thread_id/runs", async (req, res) => {
   // Initialize status
   activeRuns.set(runId, { threadId: thread_id, status: "running" });
 
-  const runPromise = (async () => {
+  // Everything the run does — including tool calls several frames below
+  // `deepagents` — executes inside this scope, which is how a tool that writes a
+  // file learns which thread and run to deliver it to.
+  const runPromise = runContext.run({ threadId: thread_id, runId }, async () => {
     try {
       const result = await runGraphWorkflow(agentName, prompt, thread_id, (progress) => {
         // Emit progress update to SSE listeners
@@ -89,12 +113,17 @@ app.post("/threads/:thread_id/runs", async (req, res) => {
       runEvents.emit(`complete:${runId}`, { error: err.message });
       throw err;
     }
-  })();
+  });
 
   if (wait) {
     try {
       const result = await runPromise;
-      res.json({ run_id: runId, status: "completed", result });
+      res.json({
+        run_id: runId,
+        status: "completed",
+        result,
+        artifacts: listArtifacts(thread_id),
+      });
     } catch (err: any) {
       res.status(500).json({ run_id: runId, status: "failed", error: err.message });
     }
@@ -106,7 +135,7 @@ app.post("/threads/:thread_id/runs", async (req, res) => {
 
 // 3. GET /threads/:thread_id/runs/:run_id/stream - Server-Sent Events stream for execution progress
 app.get("/threads/:thread_id/runs/:run_id/stream", (req, res) => {
-  const { run_id } = req.params;
+  const { thread_id, run_id } = req.params;
 
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
@@ -117,42 +146,103 @@ app.get("/threads/:thread_id/runs/:run_id/stream", (req, res) => {
   // Send initial message
   res.write(`data: ${JSON.stringify({ event: "connected", run_id })}\n\n`);
 
+  // A run goes silent for as long as a single model turn takes, and nothing is
+  // emitted in between — `runGraphWorkflow` reports once at the start and once
+  // at the end. CloudFront caps its origin read timeout at 60 s and closes the
+  // connection when nothing arrives before then, which reaches the client as a
+  // stream that simply stopped: indistinguishable from a finished run that
+  // never sent its `complete` event. A comment frame is ignored by every
+  // conforming SSE client and costs two bytes, and it resets that timer.
+  const keepalive = setInterval(() => {
+    res.write(": ping\n\n");
+  }, 15000);
+
   const onProgress = (progress: any) => {
     res.write(`data: ${JSON.stringify({ event: "progress", progress })}\n\n`);
   };
 
+  /**
+   * Announces a file the agent just wrote, so the client can fetch it while the
+   * run is still going. Metadata only — the bytes travel on their own request,
+   * which keeps the frame small and makes a failed download retryable without
+   * touching the stream.
+   *
+   * A thread can in principle have more than one run in flight, and they share
+   * this channel, so an artifact belonging to another run is left for that run's
+   * own stream to announce.
+   */
+  const onArtifact = ({ artifact, runId }: { artifact: any; runId?: string }) => {
+    if (runId && runId !== run_id) return;
+    res.write(`data: ${JSON.stringify({ event: "artifact", artifact })}\n\n`);
+  };
+
   const onComplete = (data: any) => {
-    res.write(`data: ${JSON.stringify({ event: "complete", data })}\n\n`);
+    // Everything this thread has produced, not just what was announced above: a
+    // client that connected late, reconnected, or missed a frame still learns
+    // what there is to fetch, and the list is small metadata either way.
+    const payload = { ...data, artifacts: listArtifacts(thread_id) };
+    res.write(`data: ${JSON.stringify({ event: "complete", data: payload })}\n\n`);
     cleanup();
     res.end();
   };
 
   const cleanup = () => {
+    clearInterval(keepalive);
     runEvents.off(`progress:${run_id}`, onProgress);
     runEvents.off(`complete:${run_id}`, onComplete);
+    artifactEvents.off(`artifact:${thread_id}`, onArtifact);
     logger.info(`[REST] SSE Client disconnected/completed for run: ${run_id}`);
   };
 
   runEvents.on(`progress:${run_id}`, onProgress);
   runEvents.on(`complete:${run_id}`, onComplete);
+  artifactEvents.on(`artifact:${thread_id}`, onArtifact);
 
   // If run is already completed when client connects
   const existing = activeRuns.get(run_id);
   if (existing && existing.status !== "running") {
-    if (existing.status === "completed") {
-      res.write(`data: ${JSON.stringify({ event: "complete", data: { result: existing.result } })}\n\n`);
-    } else {
-      res.write(`data: ${JSON.stringify({ event: "complete", data: { error: existing.error } })}\n\n`);
-    }
-    cleanup();
-    res.end();
+    const data = existing.status === "completed" ? { result: existing.result } : { error: existing.error };
+    onComplete(data);
     return;
   }
 
   req.on("close", cleanup);
 });
 
-// 4. POST /webhooks/slack - Slack events webhook receiver
+/**
+ * 4. Artifact retrieval — how a file the agent wrote leaves the service.
+ *
+ * Both routes sit below the `X-API-Key` middleware, so they inherit the same
+ * authentication as everything else, and both are scoped to the thread in the
+ * URL: one caller cannot read another's articles by guessing a filename.
+ */
+
+// GET /threads/:thread_id/artifacts - What this thread has produced
+app.get("/threads/:thread_id/artifacts", (req, res) => {
+  res.json({ artifacts: listArtifacts(req.params.thread_id) });
+});
+
+// GET /threads/:thread_id/artifacts/:name - The bytes of one artifact
+app.get("/threads/:thread_id/artifacts/:name", (req, res) => {
+  const { thread_id, name } = req.params;
+  const artifact = getArtifact(thread_id, name);
+
+  if (!artifact) {
+    logger.warn(`[REST] Artifact not found: ${name} on thread ${thread_id}`);
+    res.status(404).json({ error: `No artifact named "${name}" on this thread` });
+    return;
+  }
+
+  logger.info(`[REST] Serving artifact ${name} (${artifact.size} bytes) from thread ${thread_id}`);
+  // The hash lets the client verify what it wrote to the user's disk, and the
+  // destination tells it where the user asked for the file to go.
+  res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+  res.setHeader("X-Artifact-Sha256", artifact.sha256);
+  if (artifact.destination) res.setHeader("X-Artifact-Destination", artifact.destination);
+  res.status(200).send(artifact.content);
+});
+
+// 5. POST /webhooks/slack - Slack events webhook receiver
 app.post("/webhooks/slack", async (req, res) => {
   // Handle Slack URL Verification Challenge
   if (req.body?.type === "url_verification") {
@@ -209,7 +299,7 @@ app.post("/webhooks/slack", async (req, res) => {
   res.status(200).send("Ignored");
 });
 
-// 5. POST /webhooks/teams - Microsoft Teams webhook receiver
+// 6. POST /webhooks/teams - Microsoft Teams webhook receiver
 app.post("/webhooks/teams", async (req, res) => {
   const payload = req.body;
   logger.info(`[WEBHOOK] Teams webhook received payload: ${JSON.stringify(payload)}`);
@@ -251,13 +341,25 @@ app.post("/webhooks/teams", async (req, res) => {
   }
 });
 
-// Server startup
-app.listen(PORT, () => {
-  logger.info(`🚀 REST API Server running at http://localhost:${PORT}`);
-  logger.info(`Exposing endpoints:`);
-  logger.info(` - POST /threads`);
-  logger.info(` - POST /threads/:thread_id/runs`);
-  logger.info(` - GET  /threads/:thread_id/runs/:run_id/stream`);
-  logger.info(` - POST /webhooks/slack`);
-  logger.info(` - POST /webhooks/teams`);
-});
+// Server startup.
+//
+// Guarded so that importing this module — which the tests do, to exercise the
+// routes in-process — does not bind a port. Under `npm run server` and in the
+// container this is the entry point and the guard is true.
+const isEntryPoint =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isEntryPoint) {
+  app.listen(PORT, () => {
+    logger.info(`🚀 REST API Server running at http://localhost:${PORT}`);
+    logger.info(`Exposing endpoints:`);
+    logger.info(` - POST /threads`);
+    logger.info(` - POST /threads/:thread_id/runs`);
+    logger.info(` - GET  /threads/:thread_id/runs/:run_id/stream`);
+    logger.info(` - GET  /threads/:thread_id/artifacts`);
+    logger.info(` - GET  /threads/:thread_id/artifacts/:name`);
+    logger.info(` - POST /webhooks/slack`);
+    logger.info(` - POST /webhooks/teams`);
+  });
+}

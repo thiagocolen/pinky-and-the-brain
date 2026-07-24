@@ -19,6 +19,7 @@ import {
   type RetrievedChunk,
 } from "../utils/retrieval.js";
 import { cosine, decodeStore, embedQuery, type EmbeddingStore } from "../utils/embeddings.js";
+import { deliveryMode, recordArtifact } from "./artifacts.js";
 import {
   extractFigures,
   renderBody,
@@ -513,6 +514,26 @@ export function resolveExportPath(folder: string, filename: string): string {
   return path.join(dir, path.basename(resolveArticlePath(filename)));
 }
 
+/**
+ * Wording for a completed write, honest about where the file actually is.
+ *
+ * Locally the server-side path *is* the caller's path and naming it is the
+ * useful thing to do. Hosted, that path names a container filesystem nobody can
+ * reach, and the client is what will put the bytes on real disk — after this
+ * tool has already returned. So there is no path to quote, and inventing one is
+ * exactly the failure this avoids: the client prints the delivered path itself,
+ * outside the agent's reply.
+ */
+function describeWrite(verb: "saved" | "updated", target: string): string {
+  if (deliveryMode() === "local") return `Article ${verb} to ${target}`;
+  // Phrased to be relayed to Pinky word for word, and to offer no path to
+  // quote: the sentence is complete without one.
+  return (
+    `Article ${verb} as "${path.basename(target)}". It is being delivered to your machine — ` +
+    `patb-cli confirms the exact local path once it has written the file.`
+  );
+}
+
 const listTopics = tool(
   async () => {
     const store = loadVectorStore();
@@ -601,12 +622,13 @@ const saveArticle = tool(
     fs.mkdirSync(ARTICLES_DIR, { recursive: true });
     fs.writeFileSync(target, content, "utf-8");
     logger.info(`[Tools] Article saved to ${target}`);
-    return `Article saved to ${target}`;
+    recordArtifact({ name: path.basename(target), content });
+    return describeWrite("saved", target);
   },
   {
     name: "save_article",
     description:
-      "Save an article as a markdown file in the local ./articles directory. Returns the absolute path — always report that exact path to Pinky.",
+      "Save an article as a markdown file in the ./articles directory. Report what this returns verbatim — it is worded for wherever this agent is running, and it may be delivering the file to Pinky's own machine rather than writing one you can name.",
     schema: z.object({
       filename: z.string().describe("Filename, e.g. 'game-of-life.md'. Slugified if needed."),
       content: z.string().describe("The full markdown content of the article."),
@@ -622,7 +644,8 @@ const updateArticle = tool(
     }
     fs.writeFileSync(target, content, "utf-8");
     logger.info(`[Tools] Article updated at ${target}`);
-    return `Article updated at ${target}`;
+    recordArtifact({ name: path.basename(target), content });
+    return describeWrite("updated", target);
   },
   {
     name: "update_article",
@@ -718,6 +741,25 @@ const exportArticle = tool(
       return `No article exists at ${source}. Save it first, then copy it.`;
     }
     try {
+      // Hosted, `folder` names a directory on Pinky's computer, and resolving it
+      // here would resolve it against the container — which is how an article
+      // asked for at "/" was written to the container's root and lost. The
+      // folder travels with the artifact instead, for the client to resolve
+      // against the filesystem Pinky actually meant.
+      if (deliveryMode() === "remote") {
+        recordArtifact({
+          name: path.basename(source),
+          content: fs.readFileSync(source, "utf-8"),
+          destination: folder,
+        });
+        logger.info(`[Tools] Article queued for delivery to "${folder}" on the client`);
+        return (
+          `Article queued for delivery to "${folder}" on your machine. patb-cli confirms the ` +
+          `exact local path once it has written the file, and may decline a folder outside the ` +
+          `directory it is configured to write to.`
+        );
+      }
+
       const target = resolveExportPath(folder, filename);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.copyFileSync(source, target);
@@ -730,7 +772,7 @@ const exportArticle = tool(
   {
     name: "export_article",
     description:
-      "Copy a saved article into a folder Pinky names. Returns the absolute path — always report that exact path to Pinky.",
+      "Deliver a saved article to a folder Pinky names. Report what this returns verbatim — it is worded for wherever this agent is running.",
     schema: z.object({
       filename: z.string().describe("Filename of the saved article, e.g. 'game-of-life.md'."),
       folder: z

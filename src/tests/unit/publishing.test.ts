@@ -29,6 +29,13 @@ import {
   resolveExportPath,
 } from "../../agents/tools.js";
 import {
+  __resetArtifacts,
+  getArtifact,
+  listArtifacts,
+  runContext,
+  setDeliveryMode,
+} from "../../agents/artifacts.js";
+import {
   splitHeadline,
   extractFigures,
   renderBody,
@@ -786,6 +793,63 @@ describe("Delivery tools", () => {
     expect(Object.keys(schema.shape)).toEqual(
       expect.arrayContaining(["title", "headline", "description", "tags"]),
     );
+  });
+
+  /**
+   * Hosted, a tool's `fs` write lands in the container, so the folder Pinky
+   * names is a folder on a machine this process cannot see. Resolving it here
+   * is what wrote an article asked for at "/" into the container's own root and
+   * lost it. In remote mode the folder travels with the artifact instead, for
+   * the client to resolve where Pinky actually meant.
+   */
+  describe("in remote (hosted) mode", () => {
+    beforeEach(() => {
+      __resetArtifacts();
+      setDeliveryMode("remote");
+    });
+
+    afterEach(() => __resetArtifacts());
+
+    const save = async (filename: string, content: string) => {
+      const saveArticle = await getTool("save_article");
+      return String(await saveArticle.invoke({ filename, content }));
+    };
+
+    it("records what save_article wrote instead of quoting a container path", async () => {
+      const result = await runContext.run({ threadId: "t1" }, () =>
+        save("hosted.md", "# Hosted\n\nBody."),
+      );
+
+      expect(result).not.toContain(tmpDir);
+      expect(result).toMatch(/patb-cli confirms the exact local path/i);
+      expect(getArtifact("t1", "hosted.md")?.content).toBe("# Hosted\n\nBody.");
+    });
+
+    it("carries export_article's folder as a destination, writing nothing there", async () => {
+      const destination = path.join(tmpDir, "pinkys", "documents");
+
+      const result = await runContext.run({ threadId: "t1" }, async () => {
+        await save("aimed.md", "# Aimed\n\nBody.");
+        const exportArticle = await getTool("export_article");
+        return String(await exportArticle.invoke({ filename: "aimed.md", folder: destination }));
+      });
+
+      expect(result).toContain(destination);
+      expect(result).toMatch(/patb-cli confirms the exact local path/i);
+      // The whole point: nothing was written to that folder on this machine.
+      expect(fs.existsSync(destination)).toBe(false);
+      expect(getArtifact("t1", "aimed.md")?.destination).toBe(destination);
+    });
+
+    it("still refuses to export an article that was never saved", async () => {
+      const exportArticle = await getTool("export_article");
+      const result = await runContext.run({ threadId: "t1" }, async () =>
+        String(await exportArticle.invoke({ filename: "never-written.md", folder: tmpDir })),
+      );
+
+      expect(result).toContain("No article exists");
+      expect(listArtifacts("t1")).toEqual([]);
+    });
   });
 });
 

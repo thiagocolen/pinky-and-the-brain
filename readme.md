@@ -56,7 +56,8 @@ pinky-and-the-brain/
 ├── terraform/                          # AWS Cloud IaC Configurations
 │   ├── main.tf                         # ECR, ECS Cluster, ECS Express Gateway Service, DynamoDB, S3, IAM
 │   ├── variables.tf                    # Deployment settings & regional variables
-│   └── outputs.tf                      # AWS CloudRunner service endpoints
+│   ├── outputs.tf                      # AWS CloudRunner service endpoints
+│   └── aws-permissions.json            # Single IAM policy covering the create, report and cleanup/teardown scripts
 ├── src/
 │   ├── index.ts                        # Main readline CLI (ACP Stdin/Stdout Entrypoint)
 │   ├── cli.ts                          # Standalone interactive REPL CLI for local testing
@@ -93,6 +94,8 @@ pinky-and-the-brain/
 │   ├── deploy.js                       # Deploy orchestration script (Docker build, ECR push, Terraform run)
 │   ├── eval-retrieval.js               # Scores the retrievers against a labelled query set
 │   ├── report-infra.ps1                # PowerShell script for AWS infrastructure status audits
+│   ├── create-infra.ps1                # PowerShell script provisioning the full AWS stack from nothing
+│   ├── cleanup-infra.ps1               # PowerShell script deleting AWS resources - non-project, or all with -IncludeProject (dry run by default)
 │   ├── tail-logs.js                    # Script to stream cloud container logs
 │   └── test-tracing.js                 # Script to verify LangSmith tracing connection
 ├── package.json                        # Scripts & dependencies
@@ -233,9 +236,29 @@ graph TD
     A[User / Zed Editor] -->|Interactive Prompt or ACP RPC| B(patb-cli)
     B -->|1. Create Thread| C[Remote Service]
     B -->|2. Trigger Run| C
-    C -->|3. Event Stream| B
-    B -->|4. Format Output / Progress| A
+    C -->|3. Event Stream + artifact announcements| B
+    B -->|4. Fetch artifact bytes| C
+    B -->|5. Write file to local disk| D[(Your filesystem)]
+    B -->|6. Format Output / Progress| A
 ```
+
+### Where files land
+
+The agent runs in a container, so a tool that writes with `fs` writes to *that* filesystem — a real path, on a disk you cannot reach. Rather than report such a path, the service publishes what it wrote as a **retrievable artifact**: the run's event stream announces the file, and `patb-cli` downloads it and writes it to your own disk, printing the path it used.
+
+```
+💾 Saved to D:\_code-projects\articles\game-of-life.md
+```
+
+By default files go to `./articles`, relative to wherever you started the CLI. Both the filename and any folder the agent names come from the far side of the network, so writes are confined to that directory unless you opt out:
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--out-dir <path>` | `./articles` | Directory files are written to (env: `PATBA_OUT_DIR`) |
+| `--allow-any-path` | off | Permits a write outside `--out-dir` when you ask the agent for a specific folder |
+| `--host <url>` | the deployed service | Point the client at a different service (env: `PATBA_HOST`) |
+
+Running the agent locally (`npm run cli`, `npm run mcp`) is unaffected: there the tool's write really is on your machine, and it still reports the absolute path directly.
 
 ### 1. Installation
 
