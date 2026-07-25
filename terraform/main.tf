@@ -2,25 +2,20 @@ provider "aws" {
   region = var.aws_region
 }
 
-provider "aws" {
-  alias  = "ssm_region"
-  region = "sa-east-1"
-}
-
-# Data sources for secrets stored in SSM Parameter Store
+# Data sources for secrets stored in SSM Parameter Store. These used to read
+# through a second provider aliased to sa-east-1 while every other resource
+# defaulted to us-east-1. Now that var.aws_region is sa-east-1 too, the alias
+# was a duplicate of the default provider and has been removed.
 data "aws_ssm_parameter" "github_token" {
-  provider = aws.ssm_region
-  name     = "/${var.project_name}/${var.environment}/github_token"
+  name = "/${var.project_name}/${var.environment}/github_token"
 }
 
 data "aws_ssm_parameter" "anthropic_api_key" {
-  provider = aws.ssm_region
-  name     = "/${var.project_name}/${var.environment}/anthropic_api_key"
+  name = "/${var.project_name}/${var.environment}/anthropic_api_key"
 }
 
 data "aws_ssm_parameter" "app_api_key" {
-  provider = aws.ssm_region
-  name     = "/${var.project_name}/${var.environment}/app_api_key"
+  name = "/${var.project_name}/${var.environment}/app_api_key"
 }
 
 # 1. ECR Repository to store the Docker Image
@@ -92,8 +87,13 @@ resource "aws_ecr_lifecycle_policy" "agent_server" {
 # bundles compute, a public HTTPS endpoint and a managed certificate into one
 # flat $7/month with no load balancer and no public-IPv4 line items.
 resource "aws_lightsail_container_service" "agent" {
-  name  = "${var.project_name}-service"
-  power = "nano" # 0.25 vCPU / 0.5 GB — the same size as the Fargate task
+  name = "${var.project_name}-service"
+  # `region` is stated explicitly for the same reason as aws_ecr_repository.agent_server
+  # above: the attribute is Computed, so leaving it unset means a changed provider
+  # default region is silently ignored and this resource keeps living wherever it was
+  # last created. Being explicit here is what makes region migrations actually move it.
+  region = var.aws_region
+  power  = "nano" # 0.25 vCPU / 0.5 GB — the same size as the Fargate task
 
   # MUST stay 1. SQLiteCheckpointer (src/storage/sqlite.ts) writes to a file on
   # the container's own filesystem, so each node would keep a private, divergent
@@ -151,6 +151,8 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
 # supplies it.
 resource "aws_lightsail_container_service_deployment_version" "agent" {
   service_name = aws_lightsail_container_service.agent.name
+  # Same Computed-attribute trap as the service resource above.
+  region = var.aws_region
 
   container {
     container_name = "agent"
