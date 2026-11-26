@@ -42,8 +42,7 @@ Thumbs.db
 # Terraform local state and files
 .terraform/
 *.tfstate
-*.tfstate.backup
-*.tfstate.lock.info
+*.tfstate.*
 *.tfvars
 *.tfvars.json
 .terraform.lock.hcl
